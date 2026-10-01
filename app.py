@@ -881,7 +881,9 @@ def _build_fts_query(q: str) -> str:
 
 
 def _analyze_task_error(error_message: str, content_type: str = '') -> dict:
-    text = (error_message or '').strip()
+    # Only classify the summary; tracebacks contain source lines and line numbers
+    # (e.g. "line 401", "cookies_list") that falsely match the tokens below.
+    text = (error_message or '').split('\nTraceback:', 1)[0].strip()
     lowered = text.lower()
     content_type = (content_type or '').lower()
 
@@ -896,7 +898,7 @@ def _analyze_task_error(error_message: str, content_type: str = '') -> dict:
         'reddit_session', 'expired', 'invalid or expired', 'please refresh your cookie',
         'require a valid login cookie', 'login page', 'unauthorized', 'forbidden'
     )
-    verification_tokens = ('captcha', 'verification', 'blocked the request', '403', '401')
+    verification_tokens = ('captcha', 'verification', 'blocked the request')
     zhihu_request_shape_tokens = (
         '请求参数异常',
         '请升级客户端后重试',
@@ -908,16 +910,20 @@ def _analyze_task_error(error_message: str, content_type: str = '') -> dict:
     )
 
     likely_cookie_issue = any(token in lowered for token in cookie_tokens)
-    verification_issue = any(token in lowered for token in verification_tokens)
+    verification_issue = (any(token in lowered for token in verification_tokens)
+                          or re.search(r'\b(401|403)\b', lowered) is not None)
+    timeout_issue = 'timeout' in lowered or 'timed out' in lowered
     zhihu_request_shape_issue = content_type == 'zhihu' and any(token in text for token in zhihu_request_shape_tokens)
 
-    if zhihu_request_shape_issue:
+    if zhihu_request_shape_issue or timeout_issue:
         likely_cookie_issue = False
         verification_issue = False
 
     diagnosis = ''
     if zhihu_request_shape_issue:
         diagnosis = 'Likely Zhihu API/article compatibility or anti-bot blocking issue, not a simple cookie expiry.'
+    elif timeout_issue:
+        diagnosis = 'Timeout while fetching content (slow/heavy page or server memory pressure), not a cookie issue.'
     elif likely_cookie_issue or verification_issue:
         if content_type == 'xhs':
             diagnosis = 'Likely XHS cookies are missing or expired.'
@@ -933,8 +939,6 @@ def _analyze_task_error(error_message: str, content_type: str = '') -> dict:
             diagnosis = 'Likely cookie/login session issue.'
     elif 'rate limit' in lowered:
         diagnosis = 'Rate limit issue. Retrying later may succeed.'
-    elif 'timeout' in lowered:
-        diagnosis = 'Timeout while fetching content.'
     elif 'video download failed' in lowered:
         diagnosis = 'Media download step failed after metadata fetch.'
 
