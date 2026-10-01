@@ -55,6 +55,7 @@ class WechatService:
 
     _COOKIES_PATH = os.path.expanduser('~/.agent-reach/wechat/cookies.json')
     _GENERIC_TITLES = {'Weixin Official Accounts Platform', '微信公众平台', ''}
+    _FETCH_TIMEOUT = 180  # seconds for the whole browser fetch
     _ALBUM_NOISE_LINES = {
         'Close', '更多', 'Name cleared', '微信扫一扫赞赏作者', 'Like the Author',
         'Other Amount', '赞赏后展示我的头像', '作品', '暂无作品', '¥', '最低赞赏 ¥0',
@@ -224,8 +225,20 @@ class WechatService:
         from camoufox.async_api import AsyncCamoufox
 
         async def _fetch() -> str:
-            async with AsyncCamoufox(headless=headless) as browser:
+            # Keep Firefox small: the service runs under a systemd MemoryHigh cap, and a default
+            # camoufox (parent + 2 content processes, ~600MB) gets throttled into a livelock.
+            # Images are read from data-src and downloaded separately, so the page needn't load them.
+            async with AsyncCamoufox(
+                headless=headless,
+                block_images=True,
+                firefox_user_prefs={
+                    'dom.ipc.processCount': 1,
+                    'dom.ipc.processCount.webIsolated': 1,
+                    'fission.autostart': False,
+                },
+            ) as browser:
                 page = await browser.new_page()
+                page.set_default_timeout(30_000)
                 if os.path.exists(self._COOKIES_PATH):
                     try:
                         cookies_list = json.loads(Path(self._COOKIES_PATH).read_text(encoding='utf-8'))
@@ -341,11 +354,18 @@ class WechatService:
 
                 return final_html
 
+        async def _fetch_with_timeout() -> str:
+            # page.evaluate()/page.content() ignore the default timeout, so bound the whole fetch.
+            try:
+                return await asyncio.wait_for(_fetch(), timeout=self._FETCH_TIMEOUT)
+            except asyncio.TimeoutError:
+                raise WechatServiceError(f'WeChat page fetch timed out after {self._FETCH_TIMEOUT}s')
+
         def _run(coro):
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
                 return ex.submit(asyncio.run, coro).result()
 
-        return _run(_fetch())
+        return _run(_fetch_with_timeout())
 
     @staticmethod
     def extract_article_id(url: str) -> str:

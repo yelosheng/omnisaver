@@ -1306,9 +1306,110 @@ def update_task_progress(task_id, status, progress='', error_message=None, retry
         current_task_status['start_time'] = get_current_time().strftime('%H:%M:%S')
 
 
+# Hard wall-clock limit per task. Video platforms download large files, so they get longer.
+TASK_TIMEOUT_DEFAULT = 15 * 60
+TASK_TIMEOUTS = {
+    'youtube': 60 * 60,
+    'bilibili': 60 * 60,
+    'douyin': 30 * 60,
+    'kuaishou': 30 * 60,
+}
+
+# Task id currently owned by the queue processor (None when idle); task_monitor skips it.
+current_task_id = None
+
+
+class TaskTimeoutError(Exception):
+    pass
+
+
+def _descendant_pids(root_pid: int) -> set:
+    """All descendant PIDs of root_pid, read from /proc (Linux only)."""
+    children = {}
+    try:
+        for entry in os.listdir('/proc'):
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f'/proc/{entry}/stat') as f:
+                    stat = f.read()
+                # comm may contain spaces/parens; ppid is the 2nd field after the last ')'
+                ppid = int(stat.rsplit(')', 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            children.setdefault(ppid, []).append(int(entry))
+    except OSError:
+        return set()
+    result, stack = set(), [root_pid]
+    while stack:
+        for child in children.get(stack.pop(), []):
+            if child not in result:
+                result.add(child)
+                stack.append(child)
+    return result
+
+
+def _kill_pids(pids: set):
+    import signal
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        alive = False
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+                alive = True
+            except ProcessLookupError:
+                pass
+            except OSError as e:
+                warning(f"[Queue Processor] Failed to kill pid {pid}: {e}")
+        if not alive:
+            return
+        time.sleep(3)
+
+
+def _run_handler_with_timeout(handler, task_id, url, content_type):
+    """Run a task handler in a worker thread; on timeout kill the browser/subprocesses it spawned.
+
+    Python threads cannot be killed, but every hang seen so far is the handler blocked on a
+    browser or external process. Killing those processes makes the blocked call raise, so the
+    worker thread unwinds on its own.
+    """
+    timeout = TASK_TIMEOUTS.get(content_type, TASK_TIMEOUT_DEFAULT)
+    pre_existing = _descendant_pids(os.getpid())
+    worker_error = []
+
+    def _target():
+        try:
+            handler(task_id, url)
+        except BaseException as e:  # surfaced to the caller below
+            worker_error.append(e)
+
+    worker = threading.Thread(target=_target, name=f'task-{task_id}', daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if not worker.is_alive():
+        if worker_error:
+            raise worker_error[0]
+        return
+
+    spawned = _descendant_pids(os.getpid()) - pre_existing
+    error(f"[Queue Processor] Task {task_id} ({content_type}) exceeded {timeout}s; "
+          f"killing {len(spawned)} spawned process(es): {sorted(spawned)}")
+    _kill_pids(spawned)
+    worker.join(30)
+    if worker.is_alive():
+        warning(f"[Queue Processor] Worker thread for task {task_id} still alive after kill; abandoning it")
+
+    # The handler may have written its own failure after the kill; the timeout is the real cause.
+    _store_task_failure(
+        task_id,
+        TaskTimeoutError(f'Task exceeded hard timeout of {timeout}s and was killed'),
+        url=url, stage=f'{content_type} timeout',
+    )
+
+
 def queue_processor():
     """队列处理器"""
-    global is_processing
+    global is_processing, current_task_id
 
     info("[Queue Processor] Starting queue processor thread...")
 
@@ -1364,36 +1465,27 @@ def queue_processor():
                     is_processing = False
                     continue
 
-                if _content_type == 'xhs':
-                    process_xhs_task(task_id, url)
-                elif _content_type == 'zhihu':
-                    process_zhihu_task(task_id, url)
-                elif _content_type == 'wechat':
-                    process_wechat_task(task_id, url)
-                elif _content_type == 'youtube':
-                    process_youtube_task(task_id, url)
-                elif _content_type == 'douyin':
-                    process_douyin_task(task_id, url)
-                elif _content_type == 'weibo':
-                    process_weibo_task(task_id, url)
-                elif _content_type == 'bilibili':
-                    process_bilibili_task(task_id, url)
-                elif _content_type == 'kuaishou':
-                    process_kuaishou_task(task_id, url)
-                elif _content_type == 'instagram':
-                    process_instagram_task(task_id, url)
-                elif _content_type == 'pinterest':
-                    process_pinterest_task(task_id, url)
-                elif _content_type == 'reddit':
-                    process_reddit_task(task_id, url)
-                elif _content_type == 'threads':
-                    process_threads_task(task_id, url)
-                elif _content_type == 'feishu':
-                    process_feishu_task(task_id, url)
-                elif _content_type == 'webpage':
-                    process_webpage_task(task_id, url)
-                else:
-                    process_tweet_task(task_id, url)
+                handler = {
+                    'xhs': process_xhs_task,
+                    'zhihu': process_zhihu_task,
+                    'wechat': process_wechat_task,
+                    'youtube': process_youtube_task,
+                    'douyin': process_douyin_task,
+                    'weibo': process_weibo_task,
+                    'bilibili': process_bilibili_task,
+                    'kuaishou': process_kuaishou_task,
+                    'instagram': process_instagram_task,
+                    'pinterest': process_pinterest_task,
+                    'reddit': process_reddit_task,
+                    'threads': process_threads_task,
+                    'feishu': process_feishu_task,
+                    'webpage': process_webpage_task,
+                }.get(_content_type, process_tweet_task)
+                current_task_id = task_id
+                try:
+                    _run_handler_with_timeout(handler, task_id, url, _content_type)
+                finally:
+                    current_task_id = None
                 # 检查任务实际状态来确定是否成功
                 conn = get_db_connection()
                 cursor = conn.cursor()
@@ -1448,13 +1540,18 @@ def task_monitor():
 
             conn = get_db_connection()
 
-            # 查找处理时间超过10分钟的processing任务
-            stuck_tasks = conn.execute('''
-                SELECT id, url, processed_at
-                FROM tasks
-                WHERE status = "processing"
-                AND datetime(processed_at) < datetime('now', '-10 minutes')
-            ''').fetchall()
+            # 查找处理时间超过10分钟、且不是队列处理器正在执行的processing任务（孤儿任务）。
+            # processed_at 存的是本地时间，不能和 SQLite 的 datetime('now')（UTC）比较。
+            # 正在执行的任务由 _run_handler_with_timeout 负责超时。
+            cutoff = format_time_for_db(get_current_time() - timedelta(minutes=10))
+            stuck_tasks = [
+                t for t in conn.execute('''
+                    SELECT id, url, processed_at
+                    FROM tasks
+                    WHERE status = "processing" AND processed_at < ?
+                ''', (cutoff,)).fetchall()
+                if t['id'] != current_task_id
+            ]
 
             if stuck_tasks:
                 warning(f"[Task Monitor] Found {len(stuck_tasks)} stuck tasks, recovering")
