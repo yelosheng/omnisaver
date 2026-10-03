@@ -17,8 +17,18 @@ class YoutubeServiceError(Exception):
     pass
 
 
+def _ytdlp_error_summary(stderr: str, limit: int = 600) -> str:
+    """Prefer yt-dlp's ERROR lines so WARNING noise doesn't hide the real cause."""
+    text = (stderr or '').strip()
+    errors = [line for line in text.splitlines() if line.startswith('ERROR:')]
+    return ('\n'.join(errors) if errors else text)[:limit]
+
+
 class YoutubeService:
     """YouTube video downloader service."""
+
+    _COOKIES_PATH = os.path.expanduser('~/.agent-reach/youtube/cookies.json')
+    _COOKIES_NETSCAPE_PATH = os.path.expanduser('~/.agent-reach/youtube/cookies.txt')
 
     _URL_RE = re.compile(
         r'https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/)|youtu\.be/)'
@@ -103,6 +113,42 @@ class YoutubeService:
     # Avatar fetch
     # ------------------------------------------------------------------
 
+    @classmethod
+    def get_cookies_path(cls) -> str:
+        return cls._COOKIES_PATH
+
+    @classmethod
+    def _ensure_netscape_cookies(cls) -> str | None:
+        """Convert ~/.agent-reach/youtube/cookies.json to Netscape format for yt-dlp.
+
+        Only regenerated when the JSON is newer than the .txt, because yt-dlp
+        writes rotated YouTube cookies back into the .txt after each run.
+        """
+        src = cls._COOKIES_PATH
+        dst = cls._COOKIES_NETSCAPE_PATH
+        if not os.path.exists(src):
+            return None
+        if os.path.exists(dst) and os.path.getmtime(dst) >= os.path.getmtime(src):
+            return dst
+        try:
+            cookies = json.loads(open(src).read())
+            lines = ['# Netscape HTTP Cookie File']
+            for c in cookies:
+                domain = c.get('domain', '')
+                flag = 'TRUE' if domain.startswith('.') else 'FALSE'
+                path = c.get('path', '/')
+                secure = 'TRUE' if c.get('secure') in (True, 'True', 'true') else 'FALSE'
+                exp = str(int(float(c.get('expirationDate', 0))))
+                name = c.get('name', '')
+                value = c.get('value', '')
+                lines.append(f'{domain}\t{flag}\t{path}\t{secure}\t{exp}\t{name}\t{value}')
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            open(dst, 'w').write('\n'.join(lines) + '\n')
+            return dst
+        except Exception as e:
+            warning(f'Failed to convert YouTube cookies for yt-dlp: {e}')
+            return None
+
     def _fetch_channel_avatar(self, channel_id: str, post_dir: Path) -> None:
         """Download channel avatar via YouTube Data API v3 and save as avatar.jpg."""
         if not self.youtube_api_key or not channel_id:
@@ -156,16 +202,19 @@ class YoutubeService:
         video_id = self.extract_video_id(url)
         info(f'Fetching YouTube metadata: {url}')
 
+        cookies_file = self._ensure_netscape_cookies()
+        cookie_args = ['--cookies', cookies_file] if cookies_file else []
+
         # --- metadata ---
         meta_result = run_ytdlp(
             ['yt-dlp', '--dump-json', '--no-playlist',
-             '--remote-components', 'ejs:github', url],
+             '--remote-components', 'ejs:github', *cookie_args, url],
             auto_retry_on_upgrade=True,
             capture_output=True, text=True, timeout=60
         )
         if meta_result.returncode != 0:
             raise YoutubeServiceError(
-                f'yt-dlp metadata failed: {meta_result.stderr.strip()[:300]}'
+                f'yt-dlp metadata failed: {_ytdlp_error_summary(meta_result.stderr)}'
             )
         meta = json.loads(meta_result.stdout)
 
@@ -211,13 +260,13 @@ class YoutubeService:
                      '-f', 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
                      '--merge-output-format', 'mp4',
                      '-o', tmp_out,
-                     url],
+                     *cookie_args, url],
                     auto_retry_on_upgrade=True,
                     err_log_path=err_log,
                     stdout=subprocess.DEVNULL, stderr=_ef, timeout=1800
                 )
             if dl_result.returncode != 0:
-                err_text = Path(err_log).read_text(encoding='utf-8', errors='replace')[-500:]
+                err_text = _ytdlp_error_summary(Path(err_log).read_text(encoding='utf-8', errors='replace'))
                 raise YoutubeServiceError(f'yt-dlp download failed: {err_text}')
             shutil.move(tmp_out, str(vid_dir / 'video.mp4'))
 
@@ -228,7 +277,7 @@ class YoutubeService:
             ['yt-dlp', '--skip-download', '--write-thumbnail',
              '--convert-thumbnails', 'jpg',
              '-o', str(thumb_dir / 'cover'),
-             url],
+             *cookie_args, url],
             auto_retry_on_upgrade=False,
             capture_output=True, timeout=30
         )
@@ -258,7 +307,7 @@ class YoutubeService:
              '--sub-lang', sub_langs,
              '--convert-subs', 'vtt',
              '-o', str(sub_dir / '%(id)s'),
-             url],
+             *cookie_args, url],
             auto_retry_on_upgrade=False,
             capture_output=True, timeout=60
         )

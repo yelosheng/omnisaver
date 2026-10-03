@@ -259,6 +259,8 @@
   "settings_playwright_headless_desc": "Run browser in background (no visible window)",
   "settings_youtube_api_key": "YouTube Data API Key",
   "settings_youtube_api_key_desc": "Used to fetch channel avatars for saved YouTube videos. Get a free key at console.cloud.google.com → Enable \"YouTube Data API v3\" → Credentials → API Key.",
+  "settings_youtube_cookie": "YouTube Cookie",
+  "settings_youtube_cookie_desc": "Required when YouTube answers <em>\"Sign in to confirm you're not a bot\"</em> (common on server/datacenter IPs). Log in to youtube.com in a <strong>private/incognito window</strong>, export with <a href=\"https://chromewebstore.google.com/detail/cookie-editor/hlkenndednhfkekhgcdicdfddnkalmdm\" target=\"_blank\">Cookie-Editor</a> as JSON, paste here, then close that window without logging out (so YouTube doesn't rotate the cookies).",
   "settings_twitter_cookie": "Twitter / X Cookie (xreach)",
   "settings_twitter_cookie_desc": "Enables logged-in scraping via xreach — access more content and avoid login walls. Export cookies from <a href=\"https://chromewebstore.google.com/detail/cookie-editor/hlkenndednhfkekhgcdicdfddnkalmdm\" target=\"_blank\">Cookie-Editor</a> (Chrome extension) as JSON while logged in to x.com. Use a secondary account to reduce risk.",
   "settings_xhs_cookie": "XiaoHongShu Cookie Refresh",

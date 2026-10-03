@@ -186,6 +186,31 @@
                 </div>
             </div>
 
+            <!-- YouTube Cookie -->
+            <div class="card mb-4">
+                <div class="card-header">
+                    <h5 class="mb-0">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="#FF0000" class="me-2" style="vertical-align:-2px"><path d="M23.5 6.19a3.02 3.02 0 0 0-2.12-2.14C19.54 3.5 12 3.5 12 3.5s-7.54 0-9.38.55A3.02 3.02 0 0 0 .5 6.19C0 8.04 0 12 0 12s0 3.96.5 5.81a3.02 3.02 0 0 0 2.12 2.14C4.46 20.5 12 20.5 12 20.5s7.54 0 9.38-.55a3.02 3.02 0 0 0 2.12-2.14C24 15.96 24 12 24 12s0-3.96-.5-5.81zM9.75 15.5v-7l6.5 3.5-6.5 3.5z"/></svg>
+                        {{ t.settings_youtube_cookie }}
+                    </h5>
+                </div>
+                <div class="card-body">
+                    <p class="text-muted small mb-2">{{ t.settings_youtube_cookie_desc | safe }}</p>
+                    <div id="youtube-cookie-status" class="mb-3"></div>
+                    <div class="mb-3">
+                        <label class="form-label"><strong>{{ t.settings_cookie_json_label }}</strong></label>
+                        <textarea class="form-control font-monospace" id="youtube-cookie-json" rows="5"
+                                  placeholder='Paste Cookie-Editor JSON export here...' style="font-size:0.8rem;"></textarea>
+                    </div>
+                    <div class="d-flex gap-2">
+                        <button class="btn btn-primary" onclick="saveYouTubeCookies()">
+                            <i class="bi bi-check-lg"></i> {{ t.settings_save_cookies_btn }}
+                        </button>
+                    </div>
+                    <div id="youtube-cookie-result" class="mt-2" style="display:none;"></div>
+                </div>
+            </div>
+
             <!-- Twitter / X Cookie -->
             <div class="card mb-4">
                 <div class="card-header">
@@ -1001,7 +1026,8 @@ async function saveTwitterCookies() {
         if (data.success) {
             result.innerHTML = `<span class="text-success"><i class="bi bi-check-circle me-1"></i>${data.message}</span>`;
             document.getElementById('twitter-cookie-json').value = '';
-            loadTwitterCookieStatus();
+            loadYouTubeCookieStatus();
+    loadTwitterCookieStatus();
         } else {
             result.innerHTML = `<span class="text-danger">${data.message}</span>`;
         }
@@ -1157,6 +1183,56 @@ async function saveFacebookCookies() {
             result.innerHTML = `<span class="text-danger">${data.message}</span>`;
         }
         setTimeout(() => result.style.display = 'none', 5000);
+    } catch (e) {
+        result.style.display = 'block';
+        result.innerHTML = `<span class="text-danger">Error: ${e.message}</span>`;
+    }
+}
+
+// ── YouTube Cookie ───────────────────────────────────────────────────────────
+async function loadYouTubeCookieStatus() {
+    const el = document.getElementById('youtube-cookie-status');
+    try {
+        const resp = await fetch('/api/youtube/cookie-status');
+        const d = await resp.json();
+        if (d.exists) {
+            el.innerHTML = `<span class="badge bg-success">Configured</span> <span class="text-muted small ms-2">${d.count} cookies · updated ${d.modified}</span>`;
+        } else {
+            el.innerHTML = `<span class="badge bg-warning text-dark">Not configured</span>`;
+        }
+    } catch (e) {
+        el.innerHTML = `<span class="text-danger small">Failed to check: ${e.message}</span>`;
+    }
+}
+
+async function saveYouTubeCookies() {
+    const jsonStr = document.getElementById('youtube-cookie-json').value.trim();
+    const result = document.getElementById('youtube-cookie-result');
+    if (!jsonStr) {
+        result.style.display = 'block';
+        result.innerHTML = '<span class="text-danger">Please paste Cookie-Editor JSON first.</span>';
+        return;
+    }
+    try { JSON.parse(jsonStr); } catch (e) {
+        result.style.display = 'block';
+        result.innerHTML = '<span class="text-danger">Invalid JSON format. Please export from Cookie-Editor as JSON.</span>';
+        return;
+    }
+    try {
+        const resp = await fetch('/api/youtube/cookies', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({cookies: jsonStr})
+        });
+        const data = await resp.json();
+        result.style.display = 'block';
+        if (data.success) {
+            result.innerHTML = `<span class="text-success"><i class="bi bi-check-circle me-1"></i>${data.message}</span>`;
+            document.getElementById('youtube-cookie-json').value = '';
+            loadYouTubeCookieStatus();
+        } else {
+            result.innerHTML = `<span class="text-danger">${data.message}</span>`;
+        }
     } catch (e) {
         result.style.display = 'block';
         result.innerHTML = `<span class="text-danger">Error: ${e.message}</span>`;

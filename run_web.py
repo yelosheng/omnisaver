@@ -10,6 +10,15 @@ import time
 import threading
 import logging
 from datetime import timedelta
+
+# Big downloads (yt-dlp/ffmpeg) must not go to /tmp: it is tmpfs, so files there
+# count against the service's cgroup memory and trigger MemoryHigh throttling.
+_DOWNLOAD_TMP = os.environ.get('OMNISAVER_TMPDIR', '/var/tmp/omnisaver')
+os.makedirs(_DOWNLOAD_TMP, exist_ok=True)
+os.environ['TMPDIR'] = _DOWNLOAD_TMP
+import tempfile
+tempfile.tempdir = _DOWNLOAD_TMP
+
 from app import app, init_db, init_services, start_background_thread, load_pending_tasks, start_xhs_autosave, get_setting, get_db_connection, rebuild_fts_index
 
 

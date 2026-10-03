@@ -2620,6 +2620,50 @@ def api_bilibili_save_cookies():
         return jsonify({'success': False, 'message': str(e)}), 500
 
 
+@app.route('/api/youtube/cookie-status')
+@login_required
+def api_youtube_cookie_status():
+    """Check YouTube cookie file status."""
+    from services.youtube_service import YoutubeService
+    cookies_path = YoutubeService.get_cookies_path()
+    if os.path.exists(cookies_path):
+        mtime = os.path.getmtime(cookies_path)
+        modified = datetime.fromtimestamp(mtime).strftime('%Y-%m-%d %H:%M:%S')
+        try:
+            with open(cookies_path, 'r', encoding='utf-8') as f:
+                cookies = json.load(f)
+            count = len(cookies) if isinstance(cookies, list) else 0
+        except Exception:
+            count = 0
+        return jsonify({'exists': True, 'modified': modified, 'count': count})
+    return jsonify({'exists': False})
+
+
+@app.route('/api/youtube/cookies', methods=['POST'])
+@login_required
+def api_youtube_save_cookies():
+    """Save YouTube cookies from Cookie-Editor JSON export (converted to Netscape for yt-dlp on use)."""
+    from services.youtube_service import YoutubeService
+    data = request.get_json()
+    if not data or not data.get('cookies'):
+        return jsonify({'success': False, 'message': 'No cookie data provided'}), 400
+    try:
+        cookies = json.loads(data['cookies'])
+        if not isinstance(cookies, list):
+            return jsonify({'success': False, 'message': 'Expected a JSON array of cookies'}), 400
+        if not any(isinstance(c, dict) and 'youtube.com' in c.get('domain', '') for c in cookies):
+            return jsonify({'success': False, 'message': 'No youtube.com cookies found — export while on youtube.com'}), 400
+        cookies_path = YoutubeService.get_cookies_path()
+        os.makedirs(os.path.dirname(cookies_path), exist_ok=True)
+        with open(cookies_path, 'w', encoding='utf-8') as f:
+            json.dump(cookies, f, ensure_ascii=False, indent=2)
+        return jsonify({'success': True, 'message': f'Saved {len(cookies)} cookies.'})
+    except json.JSONDecodeError:
+        return jsonify({'success': False, 'message': 'Invalid JSON format'}), 400
+    except Exception as e:
+        return jsonify({'success': False, 'message': str(e)}), 500
+
+
 @app.route('/api/status/<int:task_id>')
 def api_task_status(task_id):
     """获取任务状态"""
