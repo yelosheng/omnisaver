@@ -281,6 +281,73 @@ class XHSService:
         except Exception as e:
             return False, f'XHS MCP login check failed: {e}'
 
+    @staticmethod
+    def _extract_initial_state_note(html: str, feed_id: str) -> dict | None:
+        """Extract note dict for feed_id from SSR window.__INITIAL_STATE__."""
+        m = re.search(
+            r'window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*</script>',
+            html,
+            re.S,
+        )
+        if not m:
+            return None
+        raw = m.group(1)
+        raw = re.sub(r'(?<=[:\[,])\s*undefined(?=\s*[,\]\}])', 'null', raw)
+        raw = re.sub(r'(?<=[:\[,])\s*new (?:Map|Set)\(\[\]\)(?=\s*[,\]\}])', '{}', raw)
+        state = json.loads(raw)
+        note_detail_map = state.get('note', {}).get('noteDetailMap', {})
+        entry = note_detail_map.get(feed_id)
+        if not isinstance(entry, dict):
+            return None
+        note = entry.get('note')
+        if not isinstance(note, dict) or not any(
+            note.get(k) for k in ('noteId', 'title', 'desc', 'user', 'imageList')
+        ):
+            return None
+        return note
+
+    def _get_post_via_http(self, url: str, feed_id: str) -> dict | None:
+        """Fetch post metadata directly from XHS SSR HTML.
+
+        Avoids launching headless Chrome in xiaohongshu-mcp, which can hang
+        past the 60s timeout on video posts due to autoplay/software decoding.
+        Returns {'data': {'note': ...}} on success, or None to trigger MCP fallback.
+        """
+        cookies = {}
+        if os.path.exists(self._COOKIES_PATH):
+            try:
+                cookies_raw = json.loads(Path(self._COOKIES_PATH).read_text(encoding='utf-8'))
+                cookies = {
+                    c['name']: c['value']
+                    for c in cookies_raw
+                    if isinstance(c, dict) and c.get('name')
+                }
+            except Exception as e:
+                warning(f'Failed to load XHS cookies for HTTP fetch: {e}')
+
+        headers = {
+            'User-Agent': (
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                'AppleWebKit/537.36 (KHTML, like Gecko) '
+                'Chrome/124.0.0.0 Safari/537.36'
+            ),
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'zh-CN,zh;q=0.9',
+        }
+        try:
+            resp = requests.get(url, headers=headers, cookies=cookies, timeout=20)
+            if resp.status_code != 200:
+                warning(f'XHS direct HTTP fetch returned status {resp.status_code} for {feed_id}')
+                return None
+            note = self._extract_initial_state_note(resp.text, feed_id)
+            if not note:
+                warning(f'XHS direct HTTP fetch found no note data in __INITIAL_STATE__ for {feed_id}')
+                return None
+            return {'data': {'note': note}}
+        except Exception as e:
+            warning(f'XHS direct HTTP fetch failed for {feed_id}: {e}')
+            return None
+
     def _get_post(self, feed_id: str, xsec_token: str) -> dict:
         result = subprocess.run(
             ['mcporter', 'call',
@@ -399,12 +466,14 @@ class XHSService:
         if not xsec_token:
             raise XHSServiceError('xsec_token missing from URL')
 
-        logged_in, login_message = self._check_login_status()
-        if not logged_in:
-            raise XHSServiceError(login_message)
-
         info(f'Fetching XHS post {feed_id}...')
-        data = self._get_post(feed_id, xsec_token)
+        data = self._get_post_via_http(url, feed_id)
+        if data is None:
+            info(f'Direct HTTP fetch unavailable for {feed_id}, falling back to XHS MCP...')
+            logged_in, login_message = self._check_login_status()
+            if not logged_in:
+                raise XHSServiceError(login_message)
+            data = self._get_post(feed_id, xsec_token)
         note = data['data']['note']
         post_type = note.get('type', 'normal')
 
